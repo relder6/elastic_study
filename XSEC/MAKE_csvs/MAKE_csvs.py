@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+
+import matplotlib
+from matplotlib.backends.backend_pdf import PdfPages
+import uproot
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import boost_histogram as bh
+import os, re, sys, csv
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)    
+from INIT.config import get_common_run_inputs, get_data_cuts
+
+# -----------------------------------------------------
+# Handling user inputs
+# -----------------------------------------------------
+USING_DELTA_CORR = True
+
+selected_run_type, selected_beam_pass, beam_prefix, selected_target_shortname, selected_target_titlename, selected_target_A, selected_target_Z = get_common_run_inputs()
+selected_beam_pass = str(selected_beam_pass)
+
+# -----------------------------------------------------
+# File paths
+# -----------------------------------------------------
+rootfile_dir = "/work/hallc/c-rsidis/skimfiles/pass0"
+# mc_dir = "/work/hallc/c-rsidis/relder/mc-single-arm"
+input_settings_filepath = f"../../FILTER_type/{selected_target_shortname.upper()}/{selected_run_type}_{selected_beam_pass}pass_{selected_target_shortname}_runs.dat"
+
+output_dir = f"{selected_target_shortname.upper()}"
+
+# -----------------------------------------------------
+# Reading in monte-carlo report to obtain normfac
+# -----------------------------------------------------
+# if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+#     mc_filepath = f"{mc_dir}/worksim/{selected_run_type}_{selected_beam_pass}pass_{selected_target_shortname}.root"
+#     if not os.path.exists(mc_filepath):
+#         print(f"WARNING:\tNo mc-single-arm generated root file found for {selected_run_type}_{selected_beam_pass}_{selected_target_shortname}. Exiting...")
+#         return
+#         #exit(1)
+#     else:
+#         mc_report_filepath = f"{mc_dir}/outfiles/{selected_run_type}_{selected_beam_pass}pass_{selected_target_shortname}.out"
+#         with open(mc_report_filepath, "r") as infile:
+#             normfac_line = [line for line in infile if "NORMFAC" in line.upper()]
+#         normfac = float(normfac_line[0].split(":")[1].split()[0]) if normfac_line else None
+
+# -----------------------------------------------------
+# Defining branches, using uproot to put them in data frames
+# -----------------------------------------------------
+runnums = []
+weight = []
+charge = []
+polarity = []
+
+with open(input_settings_filepath, "r", newline="") as csvfile:
+    reader = csv.DictReader(csvfile)
+    for row in reader:
+        print("selected_beam_pass:", selected_beam_pass)
+        print("type:", type(selected_beam_pass))
+        if selected_beam_pass == "4":
+            print("ROW KEYS:", row.keys())
+            print("ROW:", row)
+            try:
+                #runnums.append(int(row["runnum"]))
+                runnums.append(row["runnum"])
+                charge.append(row["qbeam"])
+                weight.append(row["weight"])
+                shms_p_val = float(row["shms_p"])
+                polarity.append("-" if shms_p_val < 0 else "+")
+                print("RAW shms_p:", repr(row.get("shms_p")))
+            except KeyError:
+                continue
+            except ValueError:
+                continue
+        elif selected_beam_pass == "1":
+            print("ROW KEYS:", row.keys())
+            print("ROW:", row)
+            try:
+                #runnums.append(int(row["runnum"]))
+                runnums.append(row["runnum"])
+                charge.append(row["qbeam"])
+                weight.append(row["weight"])
+                hms_p_val = float(row["hms_p"])
+                polarity.append("-" if hms_p_val < 0 else "+")
+                print("RAW hms_p:", repr(row.get("hms_p")))
+            except KeyError:
+                continue
+            except ValueError:
+                continue            
+        
+# -----------------------------------------------------
+# Defining branches, using uproot to put them in data frames
+# -----------------------------------------------------
+if selected_beam_pass == "4":
+    branches = ["P_gtr_dp", "P_cal_etottracknorm", "P_gtr_ph",
+                "P_gtr_th", "P_gtr_x", "P_gtr_y",
+                "P_kin_Q2", "P_kin_x_bj", "P_kin_W",
+                "P_hgcer_npeSum", "P_gtr_p",
+                "P_gtr_y", "P_gtr_th", "P_gtr_ph",
+                "P_dc_x_fp", "P_dc_xp_fp", "P_dc_y_fp", "P_dc_yp_fp"]
+
+if selected_beam_pass == "1":
+    branches = ["H_gtr_dp", "H_cal_etottracknorm", "H_gtr_ph",
+                "H_gtr_th", "H_gtr_x", "H_gtr_y",
+                "H_kin_Q2", "H_kin_x_bj", "H_kin_W",
+                "H_cer_npeSum", "H_gtr_p",
+                "H_gtr_y", "H_gtr_th", "H_gtr_ph",
+                "H_dc_x_fp", "H_dc_xp_fp", "H_dc_y_fp", "H_dc_yp_fp"]
+
+#branches_mc = ["hsdelta", "hsyptar", "hsxptar", "q2", "xb", "w", "weight", "eprime", "hsytar", "hsxptar", "hsyptar", "hsxfp", "hsxpfp", "hsyfp", "hsypfp"]
+
+# variable_mc_map = {
+#     "P_gtr_dp": "hsdelta",
+#     "P_gtr_ph": "hsyptar",
+#     "P_gtr_th": "hsxptar",
+#     "P_kin_Q2": "q2",
+#     "P_kin_x_bj": "xb",
+#     "P_kin_W": "w",
+#     "P_gtr_p": "eprime",
+#     "P_gtr_y": "hsytar",
+#     "P_gtr_th": "hsxptar",
+#     "P_gtr_ph": "hsyptar",
+#     "P_dc_x_fp": "hsxfp",
+#     "P_dc_xp_fp": "hsxpfp",
+#     "P_dc_y_fp": "hsyfp",
+#     "P_dc_yp_fp": "hsypfp"
+#     }
+
+# -----------------------------------------------------
+# Binning
+# -----------------------------------------------------
+if selected_beam_pass == "1":
+    custom_bins = {
+        "H_gtr_dp": dict(binnum = 20, min = -10.000, max = 10.000),
+        "H_gtr_ph": dict(binnum = 20, min = -0.050, max = 0.050),
+        "H_gtr_th": dict(binnum = 20, min = -0.100, max = 0.100),
+        "H_kin_Q2": dict(binnum = 20, min = 0, max = 5),
+        "H_kin_x_bj": dict(binnum = 20, min = -10, max = 10),
+        "H_kin_W": dict(binnum = 100, min = .65, max = 1.12),
+        "H_gtr_p": dict(binnum = 100, min = 1.3, max = 1.8),
+        "H_gtr_y": dict(binnum = 100, min = -2.75, max = 2.75),
+        "H_gtr_th": dict(binnum = 100, min = -0.1, max = 0.1),
+        "H_gtr_ph": dict(binnum = 100, min = -0.05, max = 0.05),
+        "H_dc_x_fp": dict(binnum = 20, min = -50, max = 50),
+        "H_dc_xp_fp": dict(binnum = 20, min = -0.08, max = 0.08),
+        "H_dc_y_fp": dict(binnum = 20, min = -30, max = 30),
+        "H_dc_yp_fp": dict(binnum = 20, min = -0.04, max = 0.04)}
+    W_bin_copy = custom_bins["H_kin_W"].copy()
+
+if selected_beam_pass == "4":
+    custom_bins = {
+        "P_gtr_dp": dict(binnum = 20, min = -10.000, max = 10.000),
+        "P_gtr_ph": dict(binnum = 20, min = -0.050, max = 0.050),
+        "P_gtr_th": dict(binnum = 20, min = -0.100, max = 0.100),
+        "P_kin_Q2": dict(binnum = 100, min = 0, max = 4.200),
+        "P_kin_x_bj": dict(binnum = 20, min = 0.175, max = 0.325),
+        "P_kin_W": dict(binnum = 100, min = 0.5, max = 3),
+        "P_gtr_p": dict(binnum = 100, min = 1.3, max = 1.8),
+        "P_gtr_y": dict(binnum = 100, min = -3, max = 3),
+        "P_gtr_th": dict(binnum = 100, min = -0.1, max = 0.1),
+        "P_gtr_ph": dict(binnum = 100, min = -0.05, max = 0.05),
+        "P_dc_x_fp": dict(binnum = 20, min = -50, max = 50),
+        "P_dc_xp_fp": dict(binnum = 20, min = -0.08, max = 0.08),
+        "P_dc_y_fp": dict(binnum = 20, min = -30, max = 30),
+        "P_dc_yp_fp": dict(binnum = 20, min = -0.04, max = 0.04)}
+    W_bin_copy = custom_bins["P_kin_W"].copy()
+    
+if selected_beam_pass == "5":
+    custom_bins = {
+        "P_gtr_dp": dict(binnum = 20, min = -10.000, max = 10.000),
+        "P_gtr_ph": dict(binnum = 20, min = -0.050, max = 0.050),
+        "P_gtr_th": dict(binnum = 20, min = -0.100, max = 0.100),
+        "P_kin_Q2": dict(binnum = 20, min = 2.400, max = 4.200),
+        "P_kin_x_bj": dict(binnum = 20, min = 0.175, max = 0.325),
+        "P_kin_W": dict(binnum = 20, min = 3.100, max = 3.500),
+        "P_gtr_p": dict(binnum = 100, min = 3.2, max = 5.2),
+        "P_gtr_y": dict(binnum = 100, min = -4, max = 4),
+        "P_gtr_th": dict(binnum = 100, min = -0.1, max = 0.1),
+        "P_gtr_ph": dict(binnum = 100, min = -0.05, max = 0.05),
+        "P_dc_x_fp": dict(binnum = 20, min = -50, max = 50),
+        "P_dc_xp_fp": dict(binnum = 20, min = -0.08, max = 0.08),
+        "P_dc_y_fp": dict(binnum = 20, min = -30, max = 30),
+        "P_dc_yp_fp": dict(binnum = 20, min = -0.04, max = 0.04)}
+
+# Can add extra recon vars here:
+
+custom_bins["W_recon"] = W_bin_copy
+
+
+# -----------------------------------------------------
+# Data histogram and csv creation
+# -----------------------------------------------------
+hist_data = {}
+hist_err_data = {}
+bin_edges_dict = {}
+
+cuts = get_data_cuts()
+
+
+
+for var, bins in custom_bins.items():
+    axis = bh.axis.Regular(bins["binnum"], bins["min"], bins["max"], underflow=True, overflow=True)
+    bin_edges_dict[var] = axis.edges
+    hist_data[var] = []
+    hist_err_data[var] = []
+    
+print("Number of runs:", len(runnums))
+print("runnums =", runnums)
+
+for i, runnum in enumerate(runnums):
+     if selected_beam_pass == "4":
+         rootfile_path = f"{rootfile_dir}/skimmed_shms_coin_replay_production_{runnum}_-1.root"
+     elif selected_beam_pass == "1":
+         rootfile_path = f"{rootfile_dir}/skimmed_hms_coin_replay_production_{runnum}_-1.root"
+     if not os.path.exists(rootfile_path):
+         print(f"WARNING: Missing {rootfile_path}, skipping...")
+         continue
+     df = pd.DataFrame(uproot.open(rootfile_path)["T"].arrays(branches, library = "np"))
+
+     if selected_beam_pass == "4":
+         data_cut = (df["P_gtr_dp"].between(cuts["P_gtr_dp_min_cut"], cuts["P_gtr_dp_max_cut"]) &
+                     (df["P_hgcer_npeSum"] > cuts["P_ngcer_npeSum_cut"]) &
+                     (df["P_cal_etottracknorm"] > cuts["P_cal_etottracknorm_cut"]) &
+                     (df["P_kin_W"] < 0.8))
+     elif selected_beam_pass == "1":
+         data_cut = (df["H_gtr_dp"].between(cuts["H_gtr_dp_min_cut"], cuts["H_gtr_dp_max_cut"]) &
+                     (df["H_cer_npeSum"] > cuts["H_cer_npeSum_cut"]) &
+                     (df["H_cal_etottracknorm"] > cuts["H_cal_etottracknorm_cut"]) &
+                     (df["H_kin_W"] < 0.8))
+     df_cut = df[data_cut].copy()
+
+     # -----------------------------------------------------
+     # Data histogram and csv creation
+     # -----------------------------------------------------
+     # RECON vars added here!!!
+     # p_central = 1.98 #Gev, central momentum
+     
+     # delta = df_cut["P_gtr_dp"] # momentum acceptance,
+     # Ep = delta/100 * p_central + p_central
+     m_p = 0.938272
+     if selected_beam_pass == "4":    
+         E = 8.5831  #Gev, for the one run I'm looking at...
+         Ep = df_cut["P_gtr_p"]
+         Q2 = df_cut["P_kin_Q2"]
+         
+     elif selected_beam_pass == "1":
+         E = 2.231 #GeV
+         Ep = df_cut["H_gtr_p"]
+         Q2 = df_cut["H_kin_Q2"]
+     
+     
+     # theta_central = np.deg2rad(19.0)  # 19.0 degrees, converted this to radians
+     # theta_track = np.deg2rad(df_cut["P_gtr_th"])
+     # theta = theta_central + theta_track
+     
+     nu = E - Ep
+     
+     
+     # Q2_recon = 4*E*Ep*np.sin(theta/2)**2
+     
+     # Q2 = 4 * E * p * np.sin(theta/2)**2 # 4 E E' sin**2 (theta/2)
+     W2_recon = m_p**2 + 2*m_p*nu - Q2
+     W_recon = np.sqrt(W2_recon)
+     df_cut["W_recon"] = W_recon
+
+     run_weight = float(weight[i])
+
+     for var, bins in custom_bins.items():
+         axis = bh.axis.Regular(bins["binnum"], bins["min"], bins["max"], underflow=True, overflow=True)
+
+         if selected_target_shortname == "dummy":
+
+             hist_lh2 = bh.Histogram(axis, storage=bh.storage.Weight())
+             hist_ld2 = bh.Histogram(axis, storage=bh.storage.Weight())
+
+             if selected_beam_pass == "4":
+                 yvals = df_cut["P_gtr_y"].values
+             elif selected_beam_pass == "1":
+                 yvals = df_cut["H_gtr_y"].values
+             varvals = df_cut[var].values
+
+             y_mid = 0.0
+
+             if selected_beam_pass == "1":
+                 upstream_mask = yvals <= y_mid
+                 downstream_mask = yvals > y_mid
+
+                 R_dummy_lh2_up = R_dummy_lh2_down = 1 / 7.2323 # Averaging two walls
+                 R_dummy_ld2_up = R_dummy_ld2_down = 1 / 7.7551 # Averaging two walls
+             
+                 R_dummy_lh2_up, R_dummy_lh2_down = 1 / 8.2325, 1 / 6.4468
+                 R_dummy_ld2_up, R_dummy_ld2_down = 1 / 9.4990, 1 / 6.5493
+
+             elif selected_beam_pass == "4":
+                 upstream_mask = yvals >= y_mid
+                 downstream_mask = yvals < y_mid
+
+                 R_dummy_lh2_up = R_dummy_lh2_down = 1 / 7.2323 # Averaging two walls
+                 R_dummy_ld2_up = R_dummy_ld2_down = 1 / 7.7551 # Averaging two walls
+             
+                 R_dummy_lh2_up, R_dummy_lh2_down = 1 / 8.2325, 1 / 6.4468
+                 R_dummy_ld2_up, R_dummy_ld2_down = 1 / 9.4990, 1 / 6.5493
+
+             weights_lh2 = np.zeros(len(yvals))
+             weights_lh2[upstream_mask] = R_dummy_lh2_up * run_weight
+             weights_lh2[downstream_mask] = R_dummy_lh2_down * run_weight
+
+             weights_ld2 = np.zeros(len(yvals))
+             weights_ld2[upstream_mask] = R_dummy_ld2_up * run_weight
+             weights_ld2[downstream_mask] = R_dummy_ld2_down * run_weight
+
+             if var == "W_recon":
+                 hist_lh2.fill(W_recon, weight=weights_lh2)
+                 hist_ld2.fill(W_recon, weight=weights_ld2)
+             else:
+                 hist_lh2.fill(df_cut[var], weight=weights_lh2)
+                 hist_ld2.fill(df_cut[var], weight=weights_ld2)
+
+             counts_lh2 = hist_lh2.view().value
+             counts_ld2 = hist_ld2.view().value
+
+             errors_lh2 = np.sqrt(hist_lh2.view().variance)
+             errors_ld2 = np.sqrt(hist_ld2.view().variance)
+
+             hist_data.setdefault(var + "_lh2", []).append([runnum, charge[i], polarity[i]] + counts_lh2.tolist())
+             hist_err_data.setdefault(var + "_lh2", []).append([runnum, charge[i], polarity[i]] + errors_lh2.tolist())
+
+             hist_data.setdefault(var + "_ld2", []).append([runnum, charge[i], polarity[i]] + counts_ld2.tolist())
+             hist_err_data.setdefault(var + "_ld2", []).append([runnum, charge[i], polarity[i]] + errors_ld2.tolist())
+             
+         else:
+             hist = bh.Histogram(axis, storage=bh.storage.Weight())
+                
+             if var == "W_recon":
+                hist.fill(W_recon, weight=np.full(len(W_recon), run_weight))
+             else:  
+                hist.fill(df_cut[var], weight=np.full(len(df_cut[var]), run_weight))
+
+             counts = hist.view().value
+             errors = np.sqrt(hist.view().variance)
+         
+             hist_data[var].append([runnum, charge[i], polarity[i]]+counts.tolist())
+             hist_err_data[var].append([runnum, charge[i], polarity[i]]+errors.tolist())
+
+# -----------------------------------------------------
+# Monte carlo histogram and csv creation
+# -----------------------------------------------------
+# if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+#     mc_file = uproot.open(mc_filepath)
+#     mc_tree = mc_file["h10"]
+#     df_mc = pd.DataFrame(mc_tree.arrays(branches_mc, library="np"))
+#     mc_cut = (df_mc["hsdelta"].between(cuts["P_gtr_dp_min_cut"], cuts["P_gtr_dp_max_cut"]))
+#     df_mc_cut = df_mc[mc_cut].copy()
+#     # print("DEBUG: df_mc shape:", df_mc.shape)
+#     # print("DEBUG: df_mc columns:", df_mc.columns.tolist())
+#     # print("DEBUG: hsdelta stats:",
+#     #       "min=", np.min(df_mc["hsdelta"]),
+#     #       "max=", np.max(df_mc["hsdelta"]))
+
+#     # print("DEBUG: df_mc_cut shape:", df_mc_cut.shape)
+#     # if df_mc_cut.empty:
+#     #     print("ERROR: df_mc_cut is EMPTY — hsdelta cut removed everything.")
+#     mc_hist_data = {}
+#     mc_hist_err = {}
+
+# for var, bins in custom_bins.items():
+#     mc_var = None
+    
+#     if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+#         # mc_var = variable_mc_map.get(var)
+        
+#     if mc_var is None or selected_target_shortname in {"dummy", "optics1", "optics2", "hole"}:
+#         continue
+    
+#     axis = bh.axis.Regular(bins["binnum"], bins["min"], bins["max"])
+#     if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+#         # hist_mc = bh.Histogram(axis, storage=bh.storage.Weight())
+
+#         if "weight" in df_mc_cut.columns:
+#             deltatmp = df_mc_cut["hsdelta"].values
+
+#             h1 = 1.0069
+#             h2 = 0.34018e-02
+#             h3 = -0.71161e-03
+#             h4 = -0.12060e-04
+#             h5 = 0.11322e-04
+#             h6 = -0.78222e-06
+
+#             deltacorr = (h1 + h2 * deltatmp + h3 * deltatmp**2 + h4 * deltatmp**3 + h5 * deltatmp**4 + h6 * deltatmp**5)
+
+#             if USING_DELTA_CORR:
+#                 event_weights = df_mc_cut["weight"].values * normfac * deltacorr
+#             else:
+#                 event_weights = df_mc_cut["weight"].values * normfac
+#         else:
+#             print("Weights branch not found.  Exiting...")
+#             # print(df_mc_cut.columns.tolist())
+#             # exit(1)
+#         # print(f"\nDEBUG: var={var}, mc_var={mc_var}")
+#         # print("DEBUG: data min/max:", df_mc_cut[mc_var].min(), df_mc_cut[mc_var].max())
+#         # print("DEBUG: bins for this variable:", bins["min"], bins["max"])
+#         # print("DEBUG: weight min/max/sum:",event_weights.min(),event_weights.max(), event_weights.sum())
+#         # hist_mc.fill(df_mc_cut[mc_var].values, weight=event_weights)
+#         # print("DEBUG: hist sum after fill:", hist_mc.sum())
+#         # print("DEBUG: first 10 bin contents:", hist_mc.view().value[:10])
+
+#         mc_hist_data[var] = hist_mc.view().value.tolist()
+#         mc_hist_err[var] = np.sqrt(hist_mc.view().variance).tolist()
+
+
+for var, rows in hist_data.items():
+    base_var = var.replace("_lh2", "").replace("_ld2", "")
+    bin_edges = bin_edges_dict[base_var]
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    bin_labels = [f"{i:.6f}" for i in bin_centers]
+    columns = ["runnum", "charge", "polarity"] + bin_labels
+
+    # Saving here for counts
+    hist_df = pd.DataFrame(rows, columns=columns)
+    if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+        # mc_row = ["MC", "0", "mc"] + mc_hist_data[var]
+        # hist_df.loc[0] = mc_row
+        hist_df.index = range(len(hist_df))
+    else:
+        hist_df.index = range(len(hist_df))
+    
+    output_filename = f"{selected_run_type}_{selected_beam_pass}pass_{selected_target_shortname}_{var}_histo.csv"
+    output_filepath = f"{output_dir}/{output_filename}"
+    hist_df.to_csv(output_filepath, index=False)
+
+    # Saving here for error bars
+    hist_err_df = pd.DataFrame(hist_err_data[var], columns=columns)
+    # if selected_target_shortname not in {"dummy", "optics1", "optics2", "hole"}:
+        # mc_err_row = ["MC", "0", "0"] + mc_hist_err[var]
+        # hist_err_df.loc[0] = mc_err_row
+   
+    hist_err_df.index = range(len(hist_df))
+    
+    output_err_filename = f"{selected_run_type}_{selected_beam_pass}pass_{selected_target_shortname}_{var}_err.csv"
+    output_err_filepath = f"{output_dir}/{output_err_filename}"
+    hist_err_df.to_csv(output_err_filepath, index=False)
+    
+    print(f"Saved {output_filename} and {output_err_filename} to {output_filepath}.")
+
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(8,6))
+
+if selected_beam_pass == "4":
+    bins_W = custom_bins["P_kin_W"]
+    bin_edges = np.linspace(bins_W["min"], bins_W["max"], bins_W["binnum"]+1)
+    # Tree quantities
+    counts_analyzer, _ = np.histogram(df_cut["P_kin_W"].values, bins=bin_edges)
+    ax.bar(bin_edges[:-1], counts_analyzer, width=np.diff(bin_edges), 
+           align='edge', alpha=0.5, label='P_kin_W (Analyzer)')
+elif selected_beam_pass == "1":
+    bins_W = custom_bins["H_kin_W"]
+    bin_edges = np.linspace(bins_W["min"], bins_W["max"], bins_W["binnum"]+1)
+    # Tree quantities
+    counts_analyzer, _ = np.histogram(df_cut["H_kin_W"].values, bins=bin_edges)
+    ax.bar(bin_edges[:-1], counts_analyzer, width=np.diff(bin_edges), 
+           align='edge', alpha=0.5, label='H_kin_W (Analyzer)')
+
+
+
+# Recon quantities
+counts_recon, _ = np.histogram(W_recon, bins=bin_edges)
+ax.bar(bin_edges[:-1], counts_recon, width=np.diff(bin_edges), 
+       align='edge', alpha=0.5, label='W_recon (Manual)')
+
+ax.set_xlabel("W [GeV]")
+ax.set_ylabel("Counts")
+ax.set_title(f"W Comparison: {selected_target_shortname.upper()} {selected_run_type} {selected_beam_pass}pass")
+ax.legend()
+ax.grid(True)
+
+plt.tight_layout()
+plt.show()

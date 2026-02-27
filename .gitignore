@@ -1,0 +1,10 @@
+# Emacs backup files
+*~
+
+# Emacs auto-save files
+#*#
+.#*
+
+# Potentially large ROOTfiles
+*.root
+
